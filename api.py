@@ -30,11 +30,7 @@ from authentication import (
 )
 from database import get_db, initialize_database
 from models import User, UserSession, WatchedMovie, WatchlistItem
-from recommendation_service import (
-    RecommendationConfigurationError,
-    RecommendationServiceError,
-    generate_recommendations,
-)
+from recommendation_service import SAMPLES, generate_recommendations, search_movies
 from schemas import (
     AccountCredentials,
     AccountResponse,
@@ -45,7 +41,7 @@ from schemas import (
     RecommendationResponse,
     WatchedMovieResponse,
 )
-from tmdb_api import TMDBConfigurationError, get_movie_details, search_movies
+from tmdb_api import live_catalog
 
 
 FRONTEND_DIR = Path(__file__).resolve().parent / "frontend"
@@ -57,7 +53,11 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="Watch Next", lifespan=lifespan)
+app = FastAPI(
+    title="Watch Next",
+    description="Search for a film, compare shared movie details and keep a watchlist.",
+    lifespan=lifespan,
+)
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
 
 
@@ -74,30 +74,6 @@ def get_authenticated_user(
     return require_user(user)
 
 
-@app.exception_handler(TMDBConfigurationError)
-async def tmdb_configuration_error_handler(_request, exc):
-    return JSONResponse(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        content={"detail": str(exc)},
-    )
-
-
-@app.exception_handler(RecommendationConfigurationError)
-async def recommendation_configuration_error_handler(_request, exc):
-    return JSONResponse(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        content={"detail": str(exc)},
-    )
-
-
-@app.exception_handler(RecommendationServiceError)
-async def recommendation_service_error_handler(_request, exc):
-    return JSONResponse(
-        status_code=status.HTTP_502_BAD_GATEWAY,
-        content={"detail": str(exc)},
-    )
-
-
 @app.exception_handler(requests.RequestException)
 async def tmdb_request_error_handler(_request, exc):
     detail = "TMDB is temporarily unavailable. Please try again."
@@ -107,6 +83,8 @@ async def tmdb_request_error_handler(_request, exc):
         and exc.response.status_code in (401, 403)
     ):
         detail = "TMDB rejected the access token. Check TMDB_ACCESS_TOKEN in .env."
+    elif exc.response is not None and exc.response.status_code == 429:
+        detail = "TMDB is busy. Wait a moment before searching again."
     return JSONResponse(
         status_code=status.HTTP_502_BAD_GATEWAY,
         content={"detail": detail},
@@ -121,6 +99,15 @@ def frontend():
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/catalog")
+def catalog():
+    """Let the page offer starting points without making external requests."""
+    return {
+        "mode": "live" if live_catalog() else "sample",
+        "movies": [{"id": m["id"], "title": m["title"]} for m in SAMPLES],
+    }
 
 
 @app.post(
@@ -194,7 +181,7 @@ def movie_search(query: str = Query(min_length=1, max_length=100)):
     query = query.strip()
     if not query:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail="Enter a movie title to search.",
         )
 
@@ -202,9 +189,9 @@ def movie_search(query: str = Query(min_length=1, max_length=100)):
         {
             "id": movie["id"],
             "title": movie["title"],
-            "release_date": movie.get("release_date", ""),
+            "release_date": movie.get("release_date") or "",
             "poster_path": movie.get("poster_path"),
-            "overview": movie.get("overview", ""),
+            "overview": movie.get("overview") or "",
         }
         for movie in search_movies(query)[:5]
     ]
@@ -227,6 +214,8 @@ def recommendations(
                 select(WatchedMovie.movie_id).where(WatchedMovie.user_id == user.id)
             ).all()
         )
+    # Release the SQLite connection before waiting on an external catalog.
+    session.close()
     result = generate_recommendations(movie_id, watched_ids)
     if result is None:
         raise HTTPException(
@@ -285,7 +274,7 @@ def get_watchlist(
     statement = (
         select(WatchlistItem)
         .where(WatchlistItem.user_id == user.id)
-        .order_by(WatchlistItem.added_at.desc())
+        .order_by(WatchlistItem.added_at.desc(), WatchlistItem.id.desc())
     )
     return session.scalars(statement).all()
 
@@ -374,7 +363,7 @@ def get_watched_movies(
     statement = (
         select(WatchedMovie)
         .where(WatchedMovie.user_id == user.id)
-        .order_by(WatchedMovie.watched_at.desc())
+        .order_by(WatchedMovie.watched_at.desc(), WatchedMovie.id.desc())
     )
     return session.scalars(statement).all()
 
@@ -405,6 +394,37 @@ def delete_watched_movie(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@app.post("/watched/{movie_id}/restore", response_model=MovieEntryResponse)
+def restore_to_watchlist(
+    movie_id: int = PathParam(gt=0),
+    session: Session = Depends(get_db),
+    user: User = Depends(get_authenticated_user),
+):
+    """Move the film back in one transaction, including its original poster."""
+    watched = session.scalar(
+        select(WatchedMovie).where(
+            WatchedMovie.user_id == user.id, WatchedMovie.movie_id == movie_id
+        )
+    )
+    if watched is None:
+        raise HTTPException(404, "Movie not found in your watched list.")
+    item = WatchlistItem(
+        user_id=user.id,
+        movie_id=movie_id,
+        movie_title=watched.movie_title,
+        poster_path=watched.poster_path,
+    )
+    session.add(item)
+    session.delete(watched)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(409, "Your library changed. Please reload the page.")
+    session.refresh(item)
+    return item
+
+
 @app.post("/library/import")
 def import_library(
     data: LibraryImport,
@@ -424,7 +444,7 @@ def import_library(
         ).all()
     }
 
-    for movie in data.watched:
+    for movie in reversed(data.watched):
         if movie.movie_id not in watched:
             watched[movie.movie_id] = WatchedMovie(
                 user_id=user.id,
@@ -437,7 +457,7 @@ def import_library(
         if existing_watchlist is not None:
             session.delete(existing_watchlist)
 
-    for movie in data.watchlist:
+    for movie in reversed(data.watchlist):
         if movie.movie_id not in watched and movie.movie_id not in watchlist:
             watchlist[movie.movie_id] = WatchlistItem(
                 user_id=user.id,
@@ -447,5 +467,9 @@ def import_library(
             )
             session.add(watchlist[movie.movie_id])
 
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="Library changed. Please retry the import.")
     return {"imported": True}

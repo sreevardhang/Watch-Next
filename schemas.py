@@ -1,6 +1,5 @@
 import re
 from datetime import datetime
-from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -12,7 +11,6 @@ class RecommendationResponse(BaseModel):
     reasons: list[str]
     poster_path: str | None = None
     release_date: str = ""
-    source: Literal["ai", "metadata"] = "ai"
 
 
 class MovieSearchResponse(BaseModel):

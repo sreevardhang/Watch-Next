@@ -1,197 +1,70 @@
+"""Choose a catalog, remove ineligible IDs, then use the same scoring for both."""
+
 import json
-import logging
-import os
+from pathlib import Path
 
-from openai import OpenAI, OpenAIError
+import requests
 
-from recommendation import calculate_scores, get_recommendations
-from tmdb_api import (
-    get_movie_details,
-    get_movie_genres,
-    get_movie_keywords,
-    get_tmdb_recommendations,
-    normalize_movie,
-)
+import tmdb_api
+from recommendation import rank_movies
+
+CANDIDATE_LIMIT = 10
+SAMPLES = json.loads(Path(__file__).with_name("sample_movies.json").read_text(encoding="utf-8"))
 
 
-NUM_OF_CANDIDATES = 10
-RESULT_LIMIT = 3
-logger = logging.getLogger(__name__)
+def search_movies(query):
+    if tmdb_api.live_catalog():
+        return tmdb_api.search_movies(query)
+    return [movie for movie in SAMPLES if query.casefold() in movie["title"].casefold()]
 
 
-class RecommendationConfigurationError(Exception):
-    pass
+def _eligible(movies, excluded):
+    """Filter before taking ten so watched movies do not consume candidate slots."""
+    seen = set(excluded)
+    for movie in movies:
+        if movie["id"] not in seen and not movie.get("adult"):
+            seen.add(movie["id"])
+            yield movie
 
 
-class RecommendationServiceError(Exception):
-    pass
-
-
-def _rank_candidates_with_openai(selected_movie, candidates):
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise RecommendationConfigurationError(
-            "Set OPENAI_API_KEY in the project-root .env file to enable AI recommendations."
-        )
-
-    client = OpenAI(api_key=api_key, timeout=30.0)
-    prompt_data = {
-        "selected_movie": selected_movie,
-        "candidates": candidates,
+def _with_year(movie):
+    year = (movie.get("release_date") or "")[:4]
+    return {
+        **movie,
+        "release_date": movie.get("release_date") or "",
+        "release_year": int(year) if len(year) == 4 and year.isdigit() else None,
     }
-    try:
-        response = client.chat.completions.create(
-            model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-            temperature=0.4,
-            response_format={"type": "json_object"},
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "Recommend up to three candidate movies the viewer may enjoy "
-                        "based on the selected movie. Use only supplied candidates. "
-                        "Return JSON with a recommendations array. Each item must have "
-                        "id (candidate TMDB id), score (integer 1-100), and reasons "
-                        "(one or two concise strings). Scores are subjective match "
-                        "estimates, not ratings or probabilities."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": json.dumps(prompt_data, ensure_ascii=True),
-                },
-            ],
-        )
-    except OpenAIError as error:
-        raise RecommendationServiceError(
-            "The AI recommendation service is temporarily unavailable."
-        ) from error
 
-    try:
-        content = response.choices[0].message.content
-    except (AttributeError, IndexError, TypeError) as error:
-        raise RecommendationServiceError(
-            "The AI recommendation service returned an invalid response."
-        ) from error
-    try:
-        parsed = json.loads(content or "")
-        recommendations = parsed["recommendations"]
-        if not isinstance(recommendations, list):
-            raise ValueError("recommendations must be a list")
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
-        raise RecommendationServiceError(
-            "The AI recommendation service returned an invalid response."
-        ) from error
 
-    candidate_by_id = {candidate["id"]: candidate for candidate in candidates}
-    ranked = []
-    seen_ids = set()
-    for item in recommendations:
-        if not isinstance(item, dict):
-            raise RecommendationServiceError(
-                "The AI recommendation service returned an invalid response."
-            )
-        movie_id = item.get("id")
-        score = item.get("score")
-        reasons = item.get("reasons")
-        if type(movie_id) is not int:
-            raise RecommendationServiceError(
-                "The AI recommendation service returned an invalid response."
-            )
-        if movie_id not in candidate_by_id:
-            continue
-        if movie_id in seen_ids:
-            continue
-        if type(score) is not int or not isinstance(reasons, list):
-            raise RecommendationServiceError(
-                "The AI recommendation service returned an invalid response."
-            )
-        clean_reasons = [
-            reason.strip()[:240]
-            for reason in reasons
-            if isinstance(reason, str) and reason.strip()
-        ][:2]
-        if not clean_reasons:
-            raise RecommendationServiceError(
-                "The AI recommendation service returned an invalid response."
-            )
-        candidate = candidate_by_id[movie_id]
-        ranked.append(
-            {
-                "id": movie_id,
-                "title": candidate["title"],
-                "score": max(1, min(100, score)),
-                "reasons": clean_reasons,
-                "poster_path": candidate.get("poster_path"),
-                "release_date": candidate.get("release_date", ""),
-            }
-        )
-        seen_ids.add(movie_id)
-        if len(ranked) == RESULT_LIMIT:
+def _live_movies(movie_id, excluded):
+    try:
+        raw = tmdb_api.movie_with_candidates(movie_id)
+    except requests.HTTPError as exc:
+        if exc.response is not None and exc.response.status_code == 404:
+            return None, []
+        raise
+    # Candidates have genre IDs. Only shared names can affect the score.
+    genres = {genre["id"]: genre["name"] for genre in raw["genres"]}
+    keywords = [tag["name"] for tag in raw["keywords"]["keywords"] if tag.get("name")]
+    seed = {**raw, "genres": list(genres.values()), "keywords": keywords}
+    candidates = []
+    for movie in _eligible(raw["recommendations"]["results"], excluded):
+        shared = [genres[g] for g in movie.get("genre_ids", []) if g in genres]
+        tags = tmdb_api.get_movie_keywords(movie["id"]) if keywords else []
+        candidates.append({**movie, "genres": shared, "keywords": tags})
+        if len(candidates) == CANDIDATE_LIMIT:
             break
-    return ranked
+    return seed, candidates
 
 
 def generate_recommendations(movie_id, watched_movie_ids=None):
-    selected_details = get_movie_details(movie_id)
-    if selected_details is None:
+    excluded = set(watched_movie_ids or ()) | {movie_id}
+    if tmdb_api.live_catalog():
+        selected, candidates = _live_movies(movie_id, excluded)
+    else:
+        selected = next((movie for movie in SAMPLES if movie["id"] == movie_id), None)
+        candidates = list(_eligible(SAMPLES, excluded))[:CANDIDATE_LIMIT]
+
+    if selected is None:
         return None
-
-    genre_map = get_movie_genres()
-    selected_keywords = get_movie_keywords(movie_id)
-    normalized_selected = normalize_movie(
-        selected_details,
-        selected_keywords,
-        genre_map,
-    )
-
-    candidates = [
-        candidate
-        for candidate in get_tmdb_recommendations(movie_id)
-        if candidate["id"] != movie_id
-    ]
-    if watched_movie_ids is not None:
-        candidates = [
-            candidate
-            for candidate in candidates
-            if candidate["id"] not in watched_movie_ids
-        ]
-
-    normalized_candidates = []
-    for candidate in candidates[:NUM_OF_CANDIDATES]:
-        candidate_keywords = get_movie_keywords(candidate["id"])
-        normalized_candidates.append(
-            {
-                **normalize_movie(candidate, candidate_keywords, genre_map),
-                "overview": candidate.get("overview", ""),
-                "poster_path": candidate.get("poster_path"),
-                "release_date": candidate.get("release_date", ""),
-            }
-        )
-
-    if not normalized_candidates:
-        return []
-
-    try:
-        return _rank_candidates_with_openai(normalized_selected, normalized_candidates)
-    except (RecommendationConfigurationError, RecommendationServiceError) as error:
-        logger.warning(
-            "AI ranking unavailable (%s). Ranking with TMDB movie metadata.",
-            type(error.__cause__ or error).__name__,
-        )
-
-    local_matches = get_recommendations(
-        calculate_scores(normalized_selected, normalized_candidates)
-    )
-    return [
-        {
-            "id": match["movie_details"]["id"],
-            "title": match["title"],
-            "score": match["score"],
-            "reasons": match["reasons"],
-            "poster_path": match["movie_details"]["poster_path"],
-            "release_date": match["movie_details"]["release_date"],
-            "source": "metadata",
-        }
-        for match in local_matches
-    ]
+    return rank_movies(_with_year(selected), [_with_year(movie) for movie in candidates])

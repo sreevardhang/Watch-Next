@@ -19,7 +19,6 @@ from authentication import (
 )
 from models import Base, User
 from schemas import AccountCredentials, LibraryImport, MovieEntryCreate
-from tmdb_api import TMDBConfigurationError, _get_json
 
 
 class ApiTests(unittest.TestCase):
@@ -133,6 +132,7 @@ class ApiTests(unittest.TestCase):
         api.app.dependency_overrides[api.get_db] = test_database
         try:
             with (
+                patch.dict("os.environ", {"COOKIE_SECURE": "false"}),
                 patch("api.initialize_database"),
                 TestClient(api.app) as client,
             ):
@@ -147,7 +147,9 @@ class ApiTests(unittest.TestCase):
                     },
                 )
                 self.assertEqual(registered.status_code, 201)
-                self.assertEqual(client.get("/auth/me").json()["email"], "new-viewer@example.com")
+                self.assertEqual(
+                    client.get("/auth/me").json()["email"], "new-viewer@example.com"
+                )
 
                 added = client.post(
                     "/watchlist",
@@ -203,10 +205,19 @@ class ApiTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             MovieEntryCreate(movie_id=42, movie_title="   ")
 
-    def test_tmdb_token_is_required_for_external_requests(self):
-        with patch.dict("os.environ", {"TMDB_ACCESS_TOKEN": ""}):
-            with self.assertRaises(TMDBConfigurationError):
-                _get_json("/search/movie")
+    def test_restore_moves_a_film_back_to_the_same_account(self):
+        movie = MovieEntryCreate(movie_id=9, movie_title="Test", poster_path="/film.jpg")
+        api.add_watched_movie(movie, self.session, self.user)
+        other = User(email="other@example.com", password_hash="unusable")
+        self.session.add(other)
+        self.session.commit()
+        with self.assertRaises(HTTPException) as caught:
+            api.restore_to_watchlist(9, self.session, other)
+        self.assertEqual(caught.exception.status_code, 404)
+        restored = api.restore_to_watchlist(9, self.session, self.user)
+        self.assertEqual(restored.poster_path, "/film.jpg")
+        self.assertEqual(api.get_watched_movies(self.session, self.user), [])
+        self.assertEqual(len(api.get_watchlist(self.session, self.user)), 1)
 
 
 if __name__ == "__main__":
