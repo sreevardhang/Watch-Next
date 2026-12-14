@@ -1,25 +1,119 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-    <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width", initial-scale=1.0">
-        
-        <title>Watch Next</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Find up to three films like one you enjoyed. Compare shared genres, themes and release dates, then save a watchlist.">
+  <title>Watch Next · Movie finder</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="/" aria-label="Watch Next home">
+      <svg viewBox="0 0 40 34" width="40" height="34" aria-hidden="true">
+        <rect x="1" y="2" width="38" height="30" rx="6" fill="currentColor"/>
+        <path d="M15 10l12 7-12 7z" fill="#fff7e8"/>
+        <path d="M6 7v20M34 7v20" stroke="#fff7e8" stroke-width="2.5" stroke-dasharray="3 3"/>
+      </svg>
+      Watch Next
+    </a>
+    <nav aria-label="My movies and account">
+      <a href="#library" class="library-link">Library <span id="count">0</span></a>
+      <span id="email" hidden></span>
+      <button id="sign-in" class="text">Sign in</button>
+      <button id="register" class="dark">Create account</button>
+      <button id="sign-out" class="dark" hidden>Sign out</button>
+    </nav>
+  </header>
 
-        <link rel="stylesheet" href="static/styles.css">
-    </head>
+  <main>
+    <section class="hero" aria-label="Movie finder">
+      <div class="finder">
+        <div class="intro">
+          <h1>What should I<br>watch <em>next?</em></h1>
+          <p>Start with a movie you love. Get up to three picks and see what they have in common.</p>
+        </div>
+        <form id="search">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/>
+          </svg>
+          <input id="query" type="search" aria-label="Movie title" placeholder="Search by movie title" required maxlength="100" autocomplete="off">
+          <button type="submit" class="primary">Search</button>
+        </form>
+        <div class="catalog">
+          <span id="mode"></span>
+          <button id="browse" class="text" aria-expanded="false" aria-controls="titles">Browse titles</button>
+        </div>
+        <div id="titles" hidden></div>
+      </div>
+      <div id="covers" aria-label="Choose a starting film"></div>
+    </section>
 
-    <body>
-        <main>
-            <h1>Watch Next</h1>
-            <p>Find your next movie.</p>
-            <input id="movie-search" type="text" placeholder="Search for a movie">
-            <button id="search-button">
-                Search
-            </button>
-            <div id="search-results"></div>
-            <div id="recommendations"></div>
-        </main>
-        <script src="static/app.js"></script>
-    </body>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <section id="results" aria-labelledby="heading" hidden>
+      <div class="row">
+        <div>
+          <button id="back" class="text" hidden>← Back to search</button>
+          <h2 id="heading" tabindex="-1"></h2>
+        </div>
+        <button id="explain" class="text" hidden>How scoring works</button>
+      </div>
+      <div id="cards" aria-live="polite"></div>
+    </section>
+
+    <section id="library" aria-labelledby="library-heading">
+      <div class="row">
+        <h2 id="library-heading">My library</h2>
+        <small id="storage-note">Guest lists stay in this browser.</small>
+      </div>
+      <div class="shelves">
+        <section>
+          <h3><svg viewBox="0 0 18 22" aria-hidden="true"><path d="M2 2h14v18l-7-5-7 5z"/></svg>
+            Watchlist <span id="watchlist-count">0</span></h3>
+          <div id="watchlist"></div>
+        </section>
+        <section>
+          <h3><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9"/><path d="m5 10 3 3 6-6"/></svg>
+            Watched <span id="watched-count">0</span></h3>
+          <div id="watched"></div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <footer aria-label="Credits">
+    <a href="https://www.themoviedb.org/" target="_blank" rel="noreferrer">
+      <img src="/static/tmdb.svg" width="90" alt="TMDB">
+    </a>
+    <span>This product uses the TMDB API but is not endorsed or certified by TMDB.</span>
+    <a href="/docs">API docs</a>
+  </footer>
+
+  <dialog id="score-dialog" aria-labelledby="score-heading">
+    <form method="dialog"><button class="close" aria-label="Close">×</button></form>
+    <h2 id="score-heading">How scoring works</h2>
+    <p>We compare up to ten films with your starting movie and skip titles you’ve watched.</p>
+    <ul>
+      <li>3 points for each shared genre.</li>
+      <li>3 points for each shared theme, up to 18.</li>
+      <li>2 points for releases up to 5 years apart, or 1 point for 6–10 years.</li>
+    </ul>
+    <p>At least one genre or theme must match. Ties go in alphabetical order, then by movie ID. Points measure overlap. They have no fixed percentage scale.</p>
+  </dialog>
+
+  <dialog id="account" aria-labelledby="account-heading">
+    <form method="dialog"><button class="close" aria-label="Close">×</button></form>
+    <h2 id="account-heading">Sign in</h2>
+    <p>Signing in merges this browser’s guest lists into your account on this server.</p>
+    <form id="auth">
+      <label>Email address<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+      <label>Password<input name="password" type="password" required minlength="12" maxlength="128" autocomplete="current-password"></label>
+      <small>Use at least 12 characters.</small>
+      <div id="auth-error" role="alert"></div>
+      <button class="dark" type="submit">Sign in</button>
+    </form>
+    <button id="switch" class="text">Create an account</button>
+  </dialog>
+</body>
 </html>

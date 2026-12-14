@@ -1,4 +1,24 @@
-__pycache__/
-.venv/
+# Local settings and state
 .env
-test_db.py
+.env.*
+!.env.example
+*.sqlite*
+*.db
+*.db-*
+*.log
+
+# Python environments and tools
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
