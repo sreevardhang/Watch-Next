@@ -1,114 +1,99 @@
 # Watch Next
 
-Watch Next helps you discover a movie to watch next. Search TMDB, choose a
-movie, and get recommendations with explanations. You can explore as
-a guest, or create an account to keep a private watchlist and watched list.
-The app uses a local SQLite database; no PostgreSQL server is required.
+Pick a movie you liked. Watch Next suggests up to three more and shows exactly how each one earned its points. Mark a suggestion as watched and the remaining films move up.
 
-## Features
+**Python · FastAPI · SQLite · HTML, CSS and JavaScript**
 
-- Search TMDB for movies by title.
-- Ask OpenAI to rank TMDB movie recommendations for a selected movie.
-- Show the reasons behind each recommendation.
-- Create an account with an email address and password.
-- Save movies to an account watchlist, mark them watched, and move them back.
-- Keep using the app without an account; guest lists stay in the current browser
-  and are imported when you sign in or register.
+The included 11-film catalog works without an API key. Add a TMDB read token to search the live catalog. Both modes use the same scoring function.
 
-The app currently supports movies only. Account data is stored in this app
-instance's SQLite database, so separate installations do not synchronize.
-Data from earlier server-side guest lists is not automatically assigned to an
-account.
+![Watch Next showing the Interstellar, Knives Out and Grand Budapest Hotel sample covers](docs/home.png)
 
-## Requirements
+[See the ranked results](docs/recommendations.png) · [Mobile view](docs/mobile.png) · [Scoring code](recommendation.py) · [Tests](tests/)
 
-- Python 3.10 or newer
-- A TMDB API Read Access Token
-- An OpenAI API key for AI ranking (optional)
-- Internet access while searching and generating recommendations
+## Run locally
 
-## Setup
+From the project folder, use Python 3.10 or 3.12. The commands below create a separate environment and run the app directly from it.
 
-Create and activate a virtual environment from the project directory.
-
-Windows PowerShell:
+**Windows PowerShell**
 
 ```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\Activate.ps1
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn api:app
 ```
 
-macOS/Linux:
+**macOS or Linux**
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m uvicorn api:app
 ```
 
-Install the dependencies:
+Open [the app](http://127.0.0.1:8000/) or [the interactive API docs](http://127.0.0.1:8000/docs). The server creates `watch_next.sqlite3` on first launch. Stop it with Ctrl+C.
 
-```text
-python -m pip install -r requirements.txt
+### Try a one-minute example
+
+1. In **Sample catalog**, select the *Interstellar* cover. In an empty library you should see *The Martian* (17 points), *Arrival* (14) and *Gravity* (14).
+2. Add *The Martian* to **Watchlist**, then mark it watched. It moves to **Watched** and drops out of the recommendations.
+3. Choose **Back to watchlist** to make the film eligible again. Open **How scoring works** to check the arithmetic.
+
+![Three recommendations for Interstellar, with the contribution from each shared feature](docs/recommendations.png)
+
+## Why The Martian gets 17 points
+
+| Signal | Rule | Shared with Interstellar | Points |
+| --- | --- | --- | ---: |
+| Genre | 3 per distinct match | Adventure, drama, science fiction | 9 |
+| Theme | 3 per distinct keyword, up to 18 | Space travel, survival | 6 |
+| Release year | 2 within 5 years, 1 within 6–10 years | 2014 and 2015 | 2 |
+| **Total** | | | **17** |
+
+The scorer requires at least one shared genre or theme. A missing year adds zero. It compares names without case distinctions, removes duplicate tags and breaks score ties by title, then movie ID. That puts *Arrival* ahead of *Gravity*. The points express overlap on a hand-chosen scale. They have no probability interpretation.
+
+**Where the candidates come from.** In sample mode the other ten films form the pool. For live searches, TMDB supplies the first page of related movies. The app removes the starting title, duplicate IDs, adult entries and watched films before taking up to ten eligible candidates. Fewer than three may qualify. Watchlist entries remain eligible.
+
+**What the year bonus changes.** [compare_scores.py](compare_scores.py) runs each of the 11 starting films twice with an empty history, once with the bonus and once without it. Only *Fantastic Mr. Fox* changes first pick, from *The Grand Budapest Hotel* to *Paddington 2* when the bonus is removed. All 11 retain the same set of three. This check measures sensitivity to one design choice. Evaluating viewer satisfaction would require feedback from actual viewers.
+
+## Use the live catalog
+
+1. Get an **API Read Access Token** from [TMDB account settings](https://www.themoviedb.org/settings/api).
+2. If you have no `.env` file yet, copy [.env.example](.env.example) to `.env`. Set `TMDB_ACCESS_TOKEN` in that file and restart the server. The header under the search bar changes to **Live catalog · TMDB**.
+3. To use the sample again, clear that setting in the environment and the file, then restart. A rejected token or service outage produces an error so the app never silently substitutes sample results.
+
+The server combines the starting film, keywords and recommendations in [one TMDB request](https://developer.themoviedb.org/docs/append-to-response). It can make up to ten further keyword lookups. A bounded in-memory cache reuses recent responses until eviction or restart. The first live search for a film can take longer. The browser loads live posters from TMDB. No OpenAI key is required.
+
+## Library and scope
+
+Guest lists stay in browser storage, with a limit of 100 films per list. Signing in or registering merges them into that account on this server. Watched status wins if the same movie appears in both lists. The browser clears the guest copy only after a successful import.
+
+This is a local portfolio app for movies. Accounts use salted password hashes and HTTP-only session cookies. Keep `.env` and the SQLite database private. A public service would need deployment hardening, HTTPS and account recovery. The older PostgreSQL prototype has no automatic migration to this local database.
+
+## Check the results
+
+Run these from the project folder using the same environment. On macOS or Linux use `.venv/bin/python` in place of the Windows executable.
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe compare_scores.py
 ```
 
-Create a `.env` file in the project directory and add your TMDB API Read Access
-Token. You can create the TMDB token in your TMDB account's API settings. Add an
-OpenAI API key to enable AI ranking. The OpenAI key is used only by the server.
+Tests cover ranking boundaries, exclusions, API failures, guest imports, account isolation and moving films between lists. They use in-memory test databases and mocked live requests. The comparison reads the sample catalog even when a live token is configured.
 
-```dotenv
-TMDB_ACCESS_TOKEN=your_tmdb_read_access_token
-OPENAI_API_KEY=your_openai_api_key
-OPENAI_MODEL=gpt-4o-mini
-```
+## Code map
 
-Keep `.env` private; it contains credentials. `OPENAI_MODEL` is optional and
-defaults to `gpt-4o-mini`. For HTTPS deployments, set `COOKIE_SECURE=true` so
-the account session cookie is sent only over secure connections. Leave it
-unset for local HTTP development. Use HTTPS and a production-grade deployment
-configuration before exposing the app publicly.
+| Files | Responsibility |
+| --- | --- |
+| [api.py](api.py) and [schemas.py](schemas.py) | HTTP routes, request validation and response shapes |
+| [tmdb_api.py](tmdb_api.py) and [recommendation_service.py](recommendation_service.py) | Catalog access, candidate filtering and normalization |
+| [recommendation.py](recommendation.py) | Score and sort eligible films without network or database calls |
+| [database.py](database.py), [models.py](models.py) and [authentication.py](authentication.py) | SQLite tables, account sessions and password checks |
+| [frontend/](frontend/) | Search, recommendation cards and guest library in plain JavaScript |
 
-## Run
+## Credits
 
-Start the web app from the project directory:
+[TMDB](https://www.themoviedb.org/) supplies live metadata and poster images. This product uses the TMDB API but is not endorsed or certified by TMDB. The [TMDB logo](https://www.themoviedb.org/about/logos-attribution) belongs to TMDB.
 
-```text
-python -m uvicorn api:app --reload
-```
+The [sample catalog](sample_movies.json) uses TMDB IDs with hand-selected tags and short descriptions for repeatable examples. Its illustrated covers are local SVGs. Live results can differ.
 
-Open <http://127.0.0.1:8000/>. The SQLite database is created automatically as
-`watch_next.sqlite3` on first startup. API documentation is available at
-<http://127.0.0.1:8000/docs>.
-
-Guest lists are stored in that browser. After sign-in or registration, they are
-merged into the account and stored in the app's local SQLite database on the
-server. Account passwords are stored as salted PBKDF2 hashes; session tokens
-are stored hashed and sent in an HTTP-only cookie. To reset all local accounts
-and their libraries, stop the server and delete `watch_next.sqlite3`.
-
-## Tests
-
-Run the offline unit and API-logic tests with:
-
-```text
-python -m unittest discover -s tests -v
-```
-
-The tests use a temporary SQLite database and mocked TMDB and OpenAI calls;
-they do not need API credentials or PostgreSQL.
-
-## How recommendations work
-
-TMDB supplies candidate recommendations and movie details. Watch Next sends
-those candidates and the selected movie's details to OpenAI, which ranks up
-to three candidates and explains the match. The model can only recommend from
-the TMDB candidate list; the displayed match score is subjective, not a
-probability or review rating. If OpenAI is unavailable or unconfigured, the app
-ranks the same candidates locally using shared genres, keywords, and release era.
-These cards show similarity points and identify TMDB movie details as the source.
-The app displays TMDB attribution in the interface.
-
-## CS50 final project and AI assistance
-
-AI assistance was used during planning, implementation, and testing. Before
-submission, review the project, make sure you can explain its design and code,
-and follow the course's current instructions for disclosing AI assistance.
+AI tools assisted with planning, code, testing and documentation. The running app ranks films entirely with the rules above.
