@@ -24,26 +24,26 @@
     "overview": "A botanist stranded on Mars has to grow food and get a message home."
   },
   {
-    "id": 27205, "title": "Inception", "release_date": "2010",
-    "genres": ["Science Fiction", "Action", "Adventure"],
-    "keywords": ["time", "dreams", "deception", "heist"],
-    "overview": "A thief who breaks into dreams takes on a job that could bring him home."
+    "id": 661374, "title": "Glass Onion: A Knives Out Mystery", "release_date": "2022",
+    "genres": ["Mystery", "Comedy", "Crime"],
+    "keywords": ["deception", "detective", "murder", "wealth"],
+    "overview": "A group of old friends gathers for a mystery weekend on a private island."
   },
   {
-    "id": 1124, "title": "The Prestige", "release_date": "2006",
-    "genres": ["Drama", "Mystery", "Thriller"],
-    "keywords": ["rivalry", "illusion", "deception"],
-    "overview": "Two stage magicians turn a professional rivalry into a dangerous obsession."
+    "id": 15196, "title": "Clue", "release_date": "1985",
+    "genres": ["Comedy", "Thriller", "Crime", "Mystery"],
+    "keywords": ["deception", "murder", "mansion"],
+    "overview": "A dinner party at a mansion turns into a frantic search for a killer."
   },
   {
     "id": 546554, "title": "Knives Out", "release_date": "2019",
     "genres": ["Mystery", "Comedy", "Crime"],
-    "keywords": ["family", "inheritance", "deception"],
+    "keywords": ["mansion", "detective", "murder", "inheritance", "deception", "wealth"],
     "overview": "A detective examines the tangled stories of a mystery writer’s heirs."
   },
   {
     "id": 120467, "title": "The Grand Budapest Hotel", "release_date": "2014",
-    "genres": ["Comedy", "Drama", "Adventure"],
+    "genres": ["Comedy", "Crime", "Adventure"],
     "keywords": ["inheritance", "friendship", "heist"],
     "overview": "A concierge and a lobby boy go on the run with a priceless painting."
   },

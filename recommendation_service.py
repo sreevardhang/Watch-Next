@@ -27,7 +27,7 @@ def _eligible(movies, excluded):
             yield movie
 
 
-def _with_year(movie):
+def with_year(movie):
     year = (movie.get("release_date") or "")[:4]
     return {
         **movie,
@@ -67,4 +67,4 @@ def generate_recommendations(movie_id, watched_movie_ids=None):
 
     if selected is None:
         return None
-    return rank_movies(_with_year(selected), [_with_year(movie) for movie in candidates])
+    return rank_movies(with_year(selected), [with_year(movie) for movie in candidates])
