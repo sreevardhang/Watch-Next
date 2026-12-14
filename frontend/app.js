@@ -1,559 +1,397 @@
-const searchForm = document.getElementById("search-form");
-const searchInput = document.getElementById("movie-search");
-const searchSection = document.getElementById("search-section");
-const searchResults = document.getElementById("search-results");
-const recommendationResults = document.getElementById("recommendations");
-const watchlistContainer = document.getElementById("watchlist");
-const watchedContainer = document.getElementById("watched");
-const statusMessage = document.getElementById("status-message");
-const authDialog = document.getElementById("auth-dialog");
-const authForm = document.getElementById("auth-form");
-const authError = document.getElementById("auth-error");
+"use strict";
 
-let currentUser = null;
+const byId = id => document.getElementById(id);
+const storageKey = "watch-next-library";
+const emptyLibrary = () => ({watchlist: [], watched: []});
+let library = emptyLibrary();
+let account = null;
+let catalog;
+let search = null;
+let seed = null;
+let picks = [];
+let pending;
+let noticeTimer;
+let saving = false;
 let authMode = "login";
-let guestLibrary = readGuestLibrary();
 
-async function request(url, options = {}) {
+function element(tag, text = "", className = "") {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    node.className = className;
+    return node;
+}
+
+function button(label, handler, style = "") {
+    const node = element("button", label, style);
+    node.type = "button";
+    node.onclick = handler;
+    return node;
+}
+
+function notify(message = "", error = false) {
+    clearTimeout(noticeTimer);
+    byId("notice").classList.toggle("error", error);
+    byId("notice").textContent = message;
+    if (message) noticeTimer = setTimeout(() => notify(), error ? 8500 : 3500);
+}
+
+async function request(url, method = "GET", body, signal) {
     const response = await fetch(url, {
-        ...options,
-        headers: {
-            ...(options.headers || {}),
-            ...(options.body ? { "Content-Type": "application/json" } : {}),
-        },
+        method, signal,
+        headers: body ? {"Content-Type": "application/json"} : {},
+        body: JSON.stringify(body),
     });
-
-    if (response.status === 204) {
-        return null;
+    if (response.status === 204) return null;
+    const data = await response.json().catch(() => null);
+    if (response.status === 401 && account && !url.startsWith("/auth/")) {
+        await switchAccount(null);
+        throw new Error("Session expired. Sign in to continue with your account.");
     }
-
-    const data = await response.json();
     if (!response.ok) {
-        throw new Error(data.detail || "Something went wrong. Please try again.");
+        const detail = data?.detail;
+        if (typeof detail === "string") throw new Error(detail);
+        const message = detail?.[0]?.msg?.replace(/^Value error, /, "");
+        throw new Error(message || "Request failed. Please try again.");
     }
     return data;
 }
 
-function readGuestLibrary() {
-    try {
-        const saved = JSON.parse(localStorage.getItem("watch-next-library") || "{}");
-        if (!saved || typeof saved !== "object") {
-            return { watchlist: [], watched: [] };
-        }
-        return {
-            watchlist: Array.isArray(saved.watchlist) ? saved.watchlist : [],
-            watched: Array.isArray(saved.watched) ? saved.watched : [],
-        };
-    } catch (error) {
-        if (!(error instanceof SyntaxError)) {
-            throw error;
-        }
-        return { watchlist: [], watched: [] };
+// Library rows have both a database ID and a movie ID. Only the latter identifies a film.
+function fromEntry(row) {
+    return {id: row.movie_id, title: row.movie_title, poster_path: row.poster_path};
+}
+
+function cover(movie) {
+    const frame = element("div", "", "cover");
+    frame.setAttribute("aria-hidden", "true");
+    const local = catalog.movies.some(m => m.id === movie.id);
+    if (local) frame.style.backgroundImage = "url(/static/prints.svg#film-" + movie.id + ")";
+    frame.append(element("span", movie.title));
+    if (movie.poster_path && catalog.mode === "live") {
+        const image = new Image();
+        image.alt = "";
+        image.src = "https://image.tmdb.org/t/p/w342" + movie.poster_path;
+        image.onerror = () => image.remove();
+        frame.append(image);
+    }
+    return frame;
+}
+
+function showCatalog() {
+    const sample = catalog.mode === "sample";
+    byId("mode").textContent = sample ? "Sample catalog" : "Live catalog · TMDB";
+    byId("browse").textContent = sample ? "Browse all " + catalog.movies.length + " films" : "Quick picks";
+    for (const movie of catalog.movies) {
+        byId("titles").append(button(movie.title, () => recommend(movie)));
+    }
+    for (const id of [546554, 157336, 120467]) {
+        const movie = catalog.movies.find(m => m.id === id);
+        const print = button("", () => recommend(movie));
+        print.setAttribute("aria-label", "Find films like " + movie.title);
+        print.append(cover(movie));
+        byId("covers").append(print);
     }
 }
 
-function saveGuestLibrary() {
-    localStorage.setItem("watch-next-library", JSON.stringify(guestLibrary));
+function toggleTitles(open) {
+    byId("titles").hidden = !open;
+    byId("browse").setAttribute("aria-expanded", String(open));
 }
 
-function setStatus(message, isError = false) {
-    statusMessage.textContent = message;
-    statusMessage.classList.toggle("is-error", isError);
+// A slow response to an earlier selection must never replace the latest one.
+function startResults(title) {
+    pending?.abort();
+    pending = new AbortController();
+    toggleTitles(false);
+    document.body.classList.add("exploring");
+    byId("results").hidden = false;
+    byId("heading").textContent = title;
+    byId("heading").focus({preventScroll: true});
+    byId("back").hidden = !seed;
+    byId("back").textContent = search ? "← Back to search results" : "← Choose another film";
+    byId("explain").hidden = !seed;
+    byId("cards").replaceChildren(element("p", "Finding films…", "empty"));
+    window.scrollTo(0, 0);
+    return pending.signal;
 }
 
-function makeButton(label, className, onClick) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = className;
-    button.textContent = label;
-    button.addEventListener("click", onClick);
-    return button;
+function inList(name, id) {
+    return library[name].some(row => row.movie_id === id);
 }
 
-function makeMoviePayload(movie) {
-    return {
-        movie_id: movie.id ?? movie.movie_id,
-        movie_title: movie.title ?? movie.movie_title,
-        poster_path: movie.poster_path || null,
-    };
-}
-
-function makePoster(posterPath, title) {
-    const poster = document.createElement("div");
-    poster.className = "movie-poster";
-    if (posterPath) {
-        const image = document.createElement("img");
-        image.src = `https://image.tmdb.org/t/p/w342${posterPath}`;
-        image.alt = `${title} poster`;
-        image.loading = "lazy";
-        image.addEventListener("error", () => {
-            poster.replaceChildren();
-            poster.classList.add("poster-placeholder");
-            poster.textContent = title.slice(0, 1).toUpperCase();
-        }, { once: true });
-        poster.appendChild(image);
+function movieCard(movie) {
+    const card = element("article", "", "movie");
+    const info = element("div", "", "info");
+    const title = element("h3", movie.title);
+    if (movie.release_date) title.append(element("small", movie.release_date.slice(0, 4)));
+    info.append(title);
+    if (seed) {
+        info.append(element("strong", movie.score + (movie.score === 1 ? " point" : " points")));
     } else {
-        poster.classList.add("poster-placeholder");
-        poster.textContent = title.slice(0, 1).toUpperCase();
+        info.append(element("p", movie.overview || "No synopsis available."));
     }
-    return poster;
-}
-
-function renderSearchResults(movies) {
-    searchResults.replaceChildren();
-
-    if (movies.length === 0) {
-        const emptyMessage = document.createElement("p");
-        emptyMessage.className = "empty-message";
-        emptyMessage.textContent = "No movies found. Try another title.";
-        searchResults.appendChild(emptyMessage);
-        return;
-    }
-
-    for (const movie of movies) {
-        const card = document.createElement("article");
-        card.className = "movie-card search-card";
-        card.appendChild(makePoster(movie.poster_path, movie.title));
-
-        const details = document.createElement("div");
-        details.className = "movie-card-details";
-        const title = document.createElement("h3");
-        const year = movie.release_date ? ` (${movie.release_date.slice(0, 4)})` : "";
-        title.textContent = `${movie.title}${year}`;
-
-        const overview = document.createElement("p");
-        overview.className = "movie-overview";
-        overview.textContent = movie.overview || "Explore this title to discover movies with a similar feel.";
-
-        const actions = document.createElement("div");
-        actions.className = "card-actions";
-        actions.append(
-            makeButton("Find my next watch", "button button-accent", (event) => {
-                showRecommendations(movie, event.currentTarget);
-            }),
-            makeButton("Add to watchlist", "button button-quiet", (event) => {
-                addToWatchlist(movie, event.currentTarget);
-            }),
-        );
-
-        details.append(title, overview, actions);
-        card.appendChild(details);
-        searchResults.appendChild(card);
-    }
-}
-
-async function searchMovies(event) {
-    event.preventDefault();
-    const query = searchInput.value.trim();
-    searchResults.replaceChildren();
-    recommendationResults.replaceChildren();
-    recommendationResults.hidden = true;
-    searchSection.hidden = false;
-
-    if (!query) {
-        setStatus("Enter a movie title to search.", true);
-        searchInput.focus();
-        return;
-    }
-
-    const button = document.getElementById("search-button");
-    button.disabled = true;
-    setStatus("Searching the TMDB movie library…");
-
-    try {
-        const movies = await request(`/movies/search?query=${encodeURIComponent(query)}`);
-        renderSearchResults(movies);
-        setStatus("");
-    } catch (error) {
-        setStatus(error.message, true);
-    } finally {
-        button.disabled = false;
-    }
-}
-
-async function showRecommendations(movie, button) {
-    if (button) {
-        button.disabled = true;
-    }
-    recommendationResults.replaceChildren();
-    recommendationResults.hidden = false;
-    recommendationResults.scrollIntoView({ behavior: "smooth", block: "start" });
-    setStatus(`Finding picks inspired by ${movie.title}…`);
-
-    try {
-        const watchedIds = currentUser
-            ? []
-            : guestLibrary.watched.map((item) => item.movie_id);
-        const query = watchedIds
-            .map((id) => `watched_movie_ids=${encodeURIComponent(id)}`)
-            .join("&");
-        const suffix = query ? `?${query}` : "";
-        const recommendations = await request(`/recommendations/${movie.id}${suffix}`);
-        const heading = document.createElement("div");
-        heading.className = "section-heading recommendation-heading";
-        const intro = document.createElement("div");
-        const eyebrow = document.createElement("p");
-        eyebrow.className = "eyebrow";
-        eyebrow.textContent = "CURATED FOR YOU";
-        const title = document.createElement("h2");
-        title.textContent = `If you liked ${movie.title}`;
-        intro.append(eyebrow, title);
-        const note = document.createElement("span");
-        note.className = "section-note";
-        note.textContent = recommendations[0]?.source === "metadata"
-            ? "Matches based on TMDB movie details"
-            : "AI picks from TMDB titles";
-        heading.append(intro, note);
-        recommendationResults.appendChild(heading);
-
-        if (recommendations.length === 0) {
-            const emptyMessage = document.createElement("p");
-            emptyMessage.className = "empty-message";
-            emptyMessage.textContent = "No similar movies were found this time. Try another starting point.";
-            recommendationResults.appendChild(emptyMessage);
+    const top = element("div", "", "top");
+    top.append(cover(movie), info);
+    card.append(top);
+    if (seed) {
+        const list = element("ul");
+        for (const reason of movie.reasons) {
+            const item = element("li");
+            item.append(element("b", "+" + reason.points), reason.label);
+            list.append(item);
         }
-
-        const grid = document.createElement("div");
-        grid.className = "movie-grid recommendation-grid";
-        for (const recommendation of recommendations) {
-            const card = document.createElement("article");
-            card.className = "movie-card recommendation-card";
-            card.appendChild(makePoster(recommendation.poster_path, recommendation.title));
-
-            const details = document.createElement("div");
-            details.className = "movie-card-details";
-            const title = document.createElement("h3");
-            const year = recommendation.release_date
-                ? ` (${recommendation.release_date.slice(0, 4)})`
-                : "";
-            title.textContent = `${recommendation.title}${year}`;
-
-            const score = document.createElement("p");
-            score.className = "match-score";
-            score.textContent = recommendation.source === "metadata"
-                ? `Similarity · ${recommendation.score} points`
-                : `AI match · ${recommendation.score}/100`;
-
-            const reasons = document.createElement("ul");
-            reasons.className = "reason-list";
-            for (const reason of recommendation.reasons) {
-                const item = document.createElement("li");
-                item.textContent = reason;
-                reasons.appendChild(item);
-            }
-
-            const actions = document.createElement("div");
-            actions.className = "card-actions";
-            actions.appendChild(
-                makeButton("Add to watchlist", "button button-quiet", (event) => {
-                    addToWatchlist(recommendation, event.currentTarget);
-                }),
-            );
-            details.append(title, score, reasons, actions);
-            card.append(details);
-            grid.appendChild(card);
-        }
-        recommendationResults.appendChild(grid);
-        setStatus("");
-    } catch (error) {
-        setStatus(error.message, true);
-    } finally {
-        if (button) {
-            button.disabled = false;
-        }
+        card.append(list);
     }
-}
-
-function findMovie(collection, movieId) {
-    return guestLibrary[collection].find((movie) => movie.movie_id === movieId);
-}
-
-async function addToWatchlist(movie, button) {
-    button.disabled = true;
-    const payload = makeMoviePayload(movie);
-    try {
-        if (currentUser) {
-            await request("/watchlist", {
-                method: "POST",
-                body: JSON.stringify(payload),
-            });
+    const actions = element("div", "", "actions");
+    if (!seed) actions.append(button("Find similar", () => recommend(movie), "primary"));
+    if (inList("watched", movie.id)) {
+        actions.append(element("small", "✓ Watched"));
+    } else {
+        if (inList("watchlist", movie.id)) {
+            actions.append(element("small", "✓ In watchlist"));
         } else {
-            if (findMovie("watched", payload.movie_id)) {
-                throw new Error("This movie is already marked watched.");
-            }
-            if (findMovie("watchlist", payload.movie_id)) {
-                throw new Error("This movie is already in your watchlist.");
-            }
-            guestLibrary.watchlist.unshift({
-                ...payload,
-                added_at: new Date().toISOString(),
-            });
-            saveGuestLibrary();
+            actions.append(button("+ Watchlist", () => change(movie, "watchlist"), seed ? "dark" : ""));
         }
-        await loadLibrary();
-        setStatus(`${payload.movie_title} added to your watchlist.`);
-    } catch (error) {
-        setStatus(error.message, true);
-    } finally {
-        button.disabled = false;
+        actions.append(button("Watched", () => change(movie, "watched")));
     }
-}
-
-function makeLibraryCard(movie, type) {
-    const card = document.createElement("article");
-    card.className = "library-card";
-    card.appendChild(makePoster(movie.poster_path, movie.movie_title));
-
-    const details = document.createElement("div");
-    details.className = "library-card-details";
-    const title = document.createElement("h4");
-    title.textContent = movie.movie_title;
-    details.appendChild(title);
-
-    const actions = document.createElement("div");
-    actions.className = "card-actions";
-    if (type === "watchlist") {
-        actions.append(
-            makeButton("Watched", "button button-small button-accent", (event) => {
-                moveToWatched(movie, event.currentTarget);
-            }),
-            makeButton("Remove", "button button-small button-quiet", (event) => {
-                removeMovie("watchlist", movie, event.currentTarget);
-            }),
-        );
-    } else {
-        actions.appendChild(
-            makeButton("Unmark", "button button-small button-quiet", (event) => {
-                removeMovie("watched", movie, event.currentTarget);
-            }),
-        );
-    }
-    details.appendChild(actions);
-    card.appendChild(details);
+    card.append(actions);
     return card;
 }
 
-function renderLibraryList(container, movies, type) {
-    container.replaceChildren();
-    const count = document.getElementById(`${type}-count`);
-    count.textContent = String(movies.length);
+function renderCards() {
+    const movies = seed ? picks : search?.rows;
+    if (!movies) return;
+    byId("cards").className = seed ? "picks" : "matches";
+    const empty = seed ? "No more matches for this title. Try another film."
+        : "No titles found. Try a shorter title or browse the catalog.";
+    byId("cards").replaceChildren(...(movies.length ? movies.map(movieCard) : [element("p", empty, "empty")]));
+}
 
-    if (movies.length === 0) {
-        const emptyMessage = document.createElement("p");
-        emptyMessage.className = "empty-message library-empty";
-        emptyMessage.textContent = type === "watchlist"
-            ? "Save a film here for later."
-            : "Films you’ve watched will live here.";
-        container.appendChild(emptyMessage);
-        return;
+function showFailure(error, retry) {
+    if (error.name === "AbortError") return;
+    const box = element("p", error.message + " ", "empty error");
+    box.append(button("Try again", retry, "text"));
+    byId("cards").replaceChildren(box);
+}
+
+async function find(query) {
+    if (!query) return notify("Enter a movie title.", true);
+    seed = search = null;
+    const signal = startResults("Search results for “" + query + "”");
+    try {
+        const rows = await request("/movies/search?query=" + encodeURIComponent(query), "GET", undefined, signal);
+        if (signal.aborted) return;
+        search = {query, rows};
+        renderCards();
+    } catch (error) {
+        showFailure(error, () => find(query));
     }
-    for (const movie of movies) {
-        container.appendChild(makeLibraryCard(movie, type));
+}
+
+async function recommend(movie) {
+    seed = movie;
+    picks = null;
+    const year = movie.release_date ? " (" + movie.release_date.slice(0, 4) + ")" : "";
+    const signal = startResults("If you liked " + movie.title + year);
+    const params = new URLSearchParams();
+    if (!account) {
+        for (const row of library.watched) params.append("watched_movie_ids", row.movie_id);
+    }
+    const path = "/recommendations/" + movie.id + (params.toString() ? "?" + params : "");
+    try {
+        const rows = await request(path, "GET", undefined, signal);
+        if (signal.aborted) return;
+        picks = rows;
+        renderCards();
+    } catch (error) {
+        showFailure(error, () => recommend(movie));
+    }
+}
+
+function goBack() {
+    pending?.abort();
+    seed = null;
+    if (search) {
+        byId("query").value = search.query;
+        startResults("Search results for “" + search.query + "”");
+        renderCards();
+    } else {
+        byId("results").hidden = true;
+        document.body.classList.remove("exploring");
+        byId("query").focus();
+    }
+}
+
+function readGuest() {
+    try {
+        const data = JSON.parse(localStorage.getItem(storageKey));
+        const valid = rows => Array.isArray(rows) && rows.every(row =>
+            Number.isInteger(row?.movie_id) && typeof row.movie_title === "string"
+        );
+        if (valid(data?.watched) && valid(data?.watchlist)) return data;
+    } catch {
+        // Browsing still works when a browser blocks local storage.
+    }
+    return emptyLibrary();
+}
+
+function renderLibrary() {
+    byId("count").textContent = library.watchlist.length + library.watched.length;
+    for (const name of ["watchlist", "watched"]) {
+        const watched = name === "watched";
+        const shelf = byId(name);
+        shelf.replaceChildren();
+        byId(name + "-count").textContent = library[name].length;
+        if (!library[name].length) {
+            shelf.append(element("p", watched ? "Watched films stay out of your picks."
+                : "Save a film here to watch later.", "empty"));
+        }
+        for (const row of library[name]) {
+            const movie = fromEntry(row);
+            const item = element("article", "", "saved");
+            const info = element("div", "", "info");
+            info.append(element("h4", movie.title));
+            const actions = element("div", "", "actions");
+            actions.append(
+                button(watched ? "Back to watchlist" : "Mark watched",
+                    () => change(movie, watched ? "watchlist" : "watched")),
+                button("Remove", () => change(movie, null), "text")
+            );
+            info.append(actions);
+            item.append(cover(movie), info);
+            shelf.append(item);
+        }
     }
 }
 
 async function loadLibrary() {
-    if (currentUser) {
-        const [watchlist, watched] = await Promise.all([
-            request("/watchlist"),
-            request("/watched"),
-        ]);
-        renderLibraryList(watchlistContainer, watchlist, "watchlist");
-        renderLibraryList(watchedContainer, watched, "watched");
+    if (!account) {
+        library = readGuest();
     } else {
-        renderLibraryList(watchlistContainer, guestLibrary.watchlist, "watchlist");
-        renderLibraryList(watchedContainer, guestLibrary.watched, "watched");
+        const viewer = account;
+        const [watchlist, watched] = await Promise.all([request("/watchlist"), request("/watched")]);
+        if (viewer !== account) return;
+        library = {watchlist, watched};
     }
+    renderLibrary();
 }
 
-async function moveToWatched(movie, button) {
-    button.disabled = true;
+async function change(movie, target) {
+    if (saving) return notify("Finishing your previous change. Try again in a moment.");
+    saving = true;
+    const wasWatched = inList("watched", movie.id);
+    const payload = {movie_id: movie.id, movie_title: movie.title, poster_path: movie.poster_path || null};
     try {
-        const payload = makeMoviePayload(movie);
-        if (currentUser) {
-            await request("/watched", {
-                method: "POST",
-                body: JSON.stringify(payload),
-            });
-        } else {
-            guestLibrary.watchlist = guestLibrary.watchlist.filter(
-                (item) => item.movie_id !== payload.movie_id,
-            );
-            if (!findMovie("watched", payload.movie_id)) {
-                guestLibrary.watched.unshift({
-                    ...payload,
-                    watched_at: new Date().toISOString(),
-                });
+        if (account) {
+            if (!target) {
+                await request("/" + (wasWatched ? "watched" : "watchlist") + "/" + movie.id, "DELETE");
+            } else if (wasWatched) {
+                await request("/watched/" + movie.id + "/restore", "POST");
+            } else {
+                await request("/" + target, "POST", payload);
             }
-            saveGuestLibrary();
-        }
-        await loadLibrary();
-        setStatus(`${payload.movie_title} marked as watched.`);
-    } catch (error) {
-        setStatus(error.message, true);
-    } finally {
-        button.disabled = false;
-    }
-}
-
-async function removeMovie(collection, movie, button) {
-    button.disabled = true;
-    try {
-        if (currentUser) {
-            await request(`/${collection}/${movie.movie_id}`, { method: "DELETE" });
+            await loadLibrary();
         } else {
-            const localCollection = collection === "watchlist" ? "watchlist" : "watched";
-            guestLibrary[localCollection] = guestLibrary[localCollection].filter(
-                (item) => item.movie_id !== movie.movie_id,
-            );
-            saveGuestLibrary();
+            const next = emptyLibrary();
+            for (const list of ["watchlist", "watched"]) {
+                next[list] = library[list].filter(row => row.movie_id !== movie.id);
+            }
+            if (target) {
+                if (next[target].length >= 100) throw new Error("Guest lists hold 100 films each. Sign in to keep more.");
+                next[target].unshift(payload);
+            }
+            localStorage.setItem(storageKey, JSON.stringify(next));
+            library = next;
+            renderLibrary();
         }
-        await loadLibrary();
-        setStatus(collection === "watchlist"
-            ? `${movie.movie_title} removed from your watchlist.`
-            : `${movie.movie_title} marked unwatched.`);
+        notify(movie.title + (target ? " added to " + target + "." : " removed."));
+        if (seed && (wasWatched || target === "watched")) recommend(seed);
+        else renderCards();
     } catch (error) {
-        setStatus(error.message, true);
+        notify(error.message, true);
     } finally {
-        button.disabled = false;
+        saving = false;
     }
 }
 
-function setAuthMode(mode) {
+function setMode(mode) {
     authMode = mode;
-    const isRegister = mode === "register";
-    document.getElementById("auth-heading").textContent = isRegister
-        ? "Create your account"
-        : "Welcome back";
-    document.getElementById("auth-description").textContent = isRegister
-        ? "Save your lists and keep your picks close."
-        : "Sign in to pick up where you left off.";
-    document.getElementById("auth-password").autocomplete = isRegister
-        ? "new-password"
-        : "current-password";
-    document.getElementById("auth-password").minLength = isRegister ? 12 : 1;
-    document.getElementById("auth-submit").textContent = isRegister
-        ? "Create account"
-        : "Sign in";
-    document.getElementById("auth-switch-prompt").textContent = isRegister
-        ? "Already have an account?"
-        : "New to Watch Next?";
-    document.getElementById("auth-switch-button").textContent = isRegister
-        ? "Sign in"
-        : "Create an account";
-    authError.textContent = "";
+    const label = mode === "login" ? "Sign in" : "Create account";
+    byId("auth-error").textContent = "";
+    byId("account-heading").textContent = label;
+    byId("auth").querySelector("button").textContent = label;
+    byId("auth").elements.password.autocomplete = mode === "login" ? "current-password" : "new-password";
+    byId("switch").textContent = mode === "login" ? "Create an account" : "Sign in instead";
 }
 
-function openAuthDialog(mode) {
-    setAuthMode(mode);
-    authForm.reset();
-    authDialog.showModal();
-    document.getElementById("auth-email").focus();
-}
-
-function updateAccountUI() {
-    const isSignedIn = Boolean(currentUser);
-    document.getElementById("account-status").textContent = isSignedIn
-        ? currentUser.email
-        : "Guest mode";
-    document.getElementById("sign-in-button").hidden = isSignedIn;
-    document.getElementById("register-button").hidden = isSignedIn;
-    document.getElementById("sign-out-button").hidden = !isSignedIn;
-    document.getElementById("guest-note").hidden = isSignedIn;
-}
-
-async function syncGuestLibrary() {
-    if (!currentUser || (!guestLibrary.watchlist.length && !guestLibrary.watched.length)) {
-        return;
-    }
-    await request("/library/import", {
-        method: "POST",
-        body: JSON.stringify(guestLibrary),
-    });
-    guestLibrary = { watchlist: [], watched: [] };
-    saveGuestLibrary();
-}
-
-async function submitAuth(event) {
-    event.preventDefault();
-    const button = document.getElementById("auth-submit");
-    const credentials = {
-        email: document.getElementById("auth-email").value.trim(),
-        password: document.getElementById("auth-password").value,
-    };
-    button.disabled = true;
-    authError.textContent = "";
-    try {
-        currentUser = await request(authMode === "register" ? "/auth/register" : "/auth/login", {
-            method: "POST",
-            body: JSON.stringify(credentials),
-        });
-        updateAccountUI();
-        authDialog.close();
-        setStatus(`Signed in as ${currentUser.email}.`);
-    } catch (error) {
-        authError.textContent = error.message;
-        return;
-    } finally {
-        button.disabled = false;
-    }
-
-    try {
-        await syncGuestLibrary();
-    } catch (error) {
-        setStatus(
-            "You are signed in, but your guest list could not be transferred. It is still saved on this device.",
-            true,
-        );
-        return;
-    }
-
-    try {
-        await loadLibrary();
-    } catch (error) {
-        setStatus("You are signed in, but your account library could not be loaded.", true);
-    }
-}
-
-async function signOut() {
-    try {
-        await request("/auth/logout", { method: "POST" });
-        currentUser = null;
-        updateAccountUI();
-        await loadLibrary();
-        setStatus("You’ve signed out. Your account library is saved.");
-    } catch (error) {
-        setStatus(error.message, true);
-    }
-}
-
-async function initialize() {
-    try {
-        currentUser = await request("/auth/me");
-        if (currentUser) {
-            try {
-                await syncGuestLibrary();
-            } catch (error) {
-                setStatus("Your saved guest list could not be transferred yet. It remains on this device.", true);
-            }
+async function switchAccount(user) {
+    account = user;
+    library = emptyLibrary();
+    renderLibrary();
+    byId("register").hidden = byId("sign-in").hidden = !!account;
+    byId("email").hidden = byId("sign-out").hidden = !account;
+    byId("email").textContent = account?.email || "";
+    byId("storage-note").textContent = account ? "Saved to your account." : "Guest lists stay in this browser.";
+    const guest = readGuest();
+    if (user && (guest.watchlist.length || guest.watched.length)) {
+        try {
+            await request("/library/import", "POST", guest);
+            localStorage.removeItem(storageKey);
+        } catch {
+            notify("Guest transfer failed. Your copy is still in this browser. Reload to retry.", true);
         }
-        updateAccountUI();
-        await loadLibrary();
-    } catch (error) {
-        setStatus(error.message, true);
     }
+    await loadLibrary();
+    if (seed) await recommend(seed);
+    else renderCards();
 }
 
-searchForm.addEventListener("submit", searchMovies);
-document.getElementById("sign-in-button").addEventListener("click", () => {
-    openAuthDialog("login");
-});
-document.getElementById("register-button").addEventListener("click", () => {
-    openAuthDialog("register");
-});
-document.getElementById("sign-out-button").addEventListener("click", signOut);
-document.getElementById("auth-switch-button").addEventListener("click", () => {
-    setAuthMode(authMode === "login" ? "register" : "login");
-});
-authForm.addEventListener("submit", submitAuth);
-initialize();
+byId("search").onsubmit = event => {
+    event.preventDefault();
+    find(byId("query").value.trim());
+};
+byId("browse").onclick = () => toggleTitles(byId("titles").hidden);
+byId("back").onclick = goBack;
+byId("explain").onclick = () => byId("score-dialog").showModal();
+for (const action of ["sign-in", "register"]) {
+    byId(action).onclick = () => {
+        byId("auth").reset();
+        setMode(action === "sign-in" ? "login" : "register");
+        byId("account").showModal();
+        byId("auth").elements.email.focus();
+    };
+}
+byId("switch").onclick = () => setMode(authMode === "login" ? "register" : "login");
+byId("auth").onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submit = form.querySelector("button");
+    submit.disabled = true;
+    try {
+        const user = await request("/auth/" + authMode, "POST", Object.fromEntries(new FormData(form)));
+        form.reset();
+        byId("account").close();
+        await switchAccount(user);
+    } catch (error) {
+        if (byId("account").open) byId("auth-error").textContent = error.message;
+        else notify(error.message, true);
+    } finally {
+        submit.disabled = false;
+    }
+};
+byId("sign-out").onclick = async () => {
+    try {
+        await request("/auth/logout", "POST");
+        await switchAccount(null);
+        notify("Signed out.");
+    } catch (error) {
+        notify(error.message, true);
+    }
+};
+
+async function init() {
+    catalog = await request("/catalog");
+    showCatalog();
+    await switchAccount(await request("/auth/me"));
+}
+init().catch(error => notify(error.message, true));

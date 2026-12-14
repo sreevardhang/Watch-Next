@@ -42,7 +42,9 @@ def rank_movies(selected, candidates):
                     "release_date": movie["release_date"],
                     "poster_path": movie.get("poster_path"),
                     "score": sum(points for points, _ in contributions),
-                    "reasons": [f"+{points}  {text}" for points, text in contributions],
+                    "reasons": [
+                        {"points": points, "label": text} for points, text in contributions
+                    ],
                 }
             )
 

@@ -4,11 +4,16 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
+class ScoreReason(BaseModel):
+    points: int
+    label: str
+
+
 class RecommendationResponse(BaseModel):
     id: int
     title: str
     score: int
-    reasons: list[str]
+    reasons: list[ScoreReason]
     poster_path: str | None = None
     release_date: str = ""
 

@@ -65,7 +65,7 @@ class SampleTests(unittest.TestCase):
             self.assertEqual(len({r["id"] for r in rows}), 3)
             for row in rows:
                 self.assertNotEqual(row["id"], seed["id"])
-                self.assertEqual(sum(int(s.split()[0]) for s in row["reasons"]), row["score"])
+                self.assertEqual(sum(part["points"] for part in row["reasons"]), row["score"])
 
     def test_whole_demo_works_without_an_external_service(self):
         with patch("api.initialize_database"), patch.object(tmdb_api.session, "get") as http:
@@ -128,11 +128,21 @@ class LiveCatalogTests(unittest.TestCase):
             self.assertIsNone(generate_recommendations(9))
             self.assertEqual(tmdb_api.get_movie_keywords(9), [])
 
+    def test_tmdb_outage_does_not_swap_in_the_sample_catalog(self):
+        with (
+            patch("api.initialize_database"),
+            patch.object(tmdb_api.session, "get", side_effect=requests.Timeout),
+            TestClient(api.app) as client,
+        ):
+            self.assertEqual(client.get("/catalog").json()["mode"], "live")
+            self.assertEqual(client.get("/recommendations/157336").status_code, 502)
+
     def test_token_rejection_explains_the_setting_without_echoing_secrets(self):
         response = requests.Response()
         response.status_code = 401
-        with patch("api.initialize_database"), patch.object(
-            tmdb_api.session, "get", return_value=response
+        with (
+            patch("api.initialize_database"),
+            patch.object(tmdb_api.session, "get", return_value=response),
         ):
             with TestClient(api.app) as client:
                 result = client.get("/movies/search?query=film")

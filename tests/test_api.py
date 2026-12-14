@@ -132,7 +132,7 @@ class ApiTests(unittest.TestCase):
         api.app.dependency_overrides[api.get_db] = test_database
         try:
             with (
-                patch.dict("os.environ", {"COOKIE_SECURE": "false"}),
+                patch.dict("os.environ", {"COOKIE_SECURE": "false", "TMDB_ACCESS_TOKEN": ""}),
                 patch("api.initialize_database"),
                 TestClient(api.app) as client,
             ):
@@ -157,6 +157,18 @@ class ApiTests(unittest.TestCase):
                 )
                 self.assertEqual(added.status_code, 201)
                 self.assertEqual(client.get("/watchlist").json()[0]["movie_id"], 81)
+
+                # The row ID and the TMDB ID must stay distinct across a move.
+                movie = {"movie_id": 286217, "movie_title": "The Martian"}
+                row = client.post("/watchlist", json=movie).json()
+                self.assertNotEqual(row["id"], movie["movie_id"])
+                self.assertEqual(client.post("/watched", json=movie).status_code, 201)
+                path = "/recommendations/157336"
+                ids = [item["id"] for item in client.get(path).json()]
+                self.assertNotIn(286217, ids)
+                restored = client.post("/watched/286217/restore")
+                self.assertEqual(restored.json()["movie_id"], 286217)
+                self.assertEqual(client.get(path).json()[0]["id"], 286217)
 
                 client.post("/auth/logout")
                 self.assertEqual(client.get("/watchlist").status_code, 401)
