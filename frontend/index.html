@@ -2,24 +2,138 @@
 <html lang="en">
     <head>
         <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width", initial-scale=1.0">
-        
-        <title>Watch Next</title>
-
-        <link rel="stylesheet" href="static/styles.css">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <meta name="description" content="Discover your next favorite movie with AI-powered recommendations.">
+        <meta name="theme-color" content="#f6f5f2">
+        <title>Watch Next — Find your next favorite</title>
+        <link rel="stylesheet" href="/static/styles.css">
+        <script src="/static/app.js?v=2" defer></script>
     </head>
-
     <body>
+        <header class="site-header">
+            <a class="brand" href="/" aria-label="Watch Next home">
+                <span class="brand-mark" aria-hidden="true">W</span>
+                <span>watch next<span class="brand-period">.</span></span>
+            </a>
+            <nav class="account-nav" aria-label="Account">
+                <span id="account-status" class="account-status">Guest mode</span>
+                <button id="sign-in-button" class="button button-quiet" type="button">Sign in</button>
+                <button id="register-button" class="button button-dark" type="button">Create account</button>
+                <button id="sign-out-button" class="button button-quiet" type="button" hidden>Sign out</button>
+            </nav>
+        </header>
+
         <main>
-            <h1>Watch Next</h1>
-            <p>Find your next movie.</p>
-            <input id="movie-search" type="text" placeholder="Search for a movie">
-            <button id="search-button">
-                Search
-            </button>
-            <div id="search-results"></div>
-            <div id="recommendations"></div>
+            <section class="hero">
+                <div class="hero-copy">
+                    <p class="eyebrow"><span class="eyebrow-dot"></span> A better way to pick your next movie</p>
+                    <h1>Find the movie<br>you’ll <em>love</em> next.</h1>
+                    <p class="hero-description">
+                        Start with a film you love. Get thoughtful picks, powered by TMDB and AI.
+                    </p>
+                    <form id="search-form" class="search-form">
+                        <label class="visually-hidden" for="movie-search">Search for a movie</label>
+                        <span class="search-icon" aria-hidden="true"></span>
+                        <input
+                            id="movie-search"
+                            name="query"
+                            type="search"
+                            maxlength="100"
+                            placeholder="Search a movie to get started"
+                            autocomplete="off"
+                            required
+                        >
+                        <button id="search-button" class="button button-accent" type="submit">Search movies</button>
+                    </form>
+                    <p class="hero-note">No account needed to explore. Sign up to keep your lists.</p>
+                </div>
+                <div class="hero-art" aria-hidden="true">
+                    <div class="art-orbit orbit-one"></div>
+                    <div class="art-orbit orbit-two"></div>
+                    <div class="art-disc"><span>WN</span></div>
+                    <div class="art-caption">THE NEXT<br>GREAT STORY</div>
+                    <div class="art-spark">✳</div>
+                </div>
+            </section>
+
+            <p id="status-message" class="status-message" role="status" aria-live="polite"></p>
+
+            <section id="search-section" class="content-section" aria-labelledby="results-heading" hidden>
+                <div class="section-heading">
+                    <div>
+                        <p class="eyebrow">YOUR SEARCH</p>
+                        <h2 id="results-heading">Choose a starting point</h2>
+                    </div>
+                    <span class="section-note">Select a movie to get personalized picks</span>
+                </div>
+                <div id="search-results" class="movie-grid" aria-live="polite"></div>
+            </section>
+
+            <section id="recommendations" class="content-section recommendations-section" aria-live="polite" hidden></section>
+
+            <section class="library-section" aria-labelledby="library-heading">
+                <div class="section-heading">
+                    <div>
+                        <p class="eyebrow">YOUR COLLECTION</p>
+                        <h2 id="library-heading">Your movie library</h2>
+                    </div>
+                    <p id="guest-note" class="section-note">Saved on this device. Create an account to keep your lists.</p>
+                </div>
+                <div class="library-grid">
+                    <section class="library-panel" aria-labelledby="watchlist-heading">
+                        <div class="library-panel-heading">
+                            <span class="library-icon watchlist-icon" aria-hidden="true">+</span>
+                            <div>
+                                <h3 id="watchlist-heading">Watchlist</h3>
+                                <p>For a night in the future</p>
+                            </div>
+                            <span id="watchlist-count" class="count-badge">0</span>
+                        </div>
+                        <div id="watchlist" class="library-list"></div>
+                    </section>
+                    <section class="library-panel" aria-labelledby="watched-heading">
+                        <div class="library-panel-heading">
+                            <span class="library-icon watched-icon" aria-hidden="true">✓</span>
+                            <div>
+                                <h3 id="watched-heading">Watched</h3>
+                                <p>Stories you’ve already seen</p>
+                            </div>
+                            <span id="watched-count" class="count-badge">0</span>
+                        </div>
+                        <div id="watched" class="library-list"></div>
+                    </section>
+                </div>
+            </section>
+
+            <footer class="site-footer">
+                <span>Made for people who love a good story.</span>
+                <span>Movie information provided by
+                    <a href="https://www.themoviedb.org/" target="_blank" rel="noreferrer">TMDB</a>.
+                    This product uses the TMDB API but is not endorsed or certified by TMDB.
+                </span>
+            </footer>
         </main>
-        <script src="static/app.js"></script>
+
+        <dialog id="auth-dialog" class="auth-dialog" aria-labelledby="auth-heading">
+            <form method="dialog" class="dialog-close-form">
+                <button class="dialog-close" aria-label="Close account dialog">×</button>
+            </form>
+            <p class="eyebrow">YOUR PERSONAL MOVIE SPACE</p>
+            <h2 id="auth-heading">Welcome back</h2>
+            <p id="auth-description" class="auth-description">Sign in to pick up where you left off.</p>
+            <form id="auth-form" class="auth-form">
+                <label for="auth-email">Email address</label>
+                <input id="auth-email" name="email" type="email" maxlength="254" autocomplete="email" required>
+                <label for="auth-password">Password</label>
+                <input id="auth-password" name="password" type="password" minlength="12" maxlength="128" autocomplete="current-password" required>
+                <p id="auth-error" class="auth-error" role="alert"></p>
+                <button id="auth-submit" class="button button-dark auth-submit" type="submit">Sign in</button>
+            </form>
+            <p class="auth-switch">
+                <span id="auth-switch-prompt">New to Watch Next?</span>
+                <button id="auth-switch-button" class="text-button" type="button">Create an account</button>
+            </p>
+            <p class="auth-security-note">Passwords are securely hashed. Your library stays private to your account.</p>
+        </dialog>
     </body>
 </html>

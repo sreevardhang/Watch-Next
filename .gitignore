@@ -1,4 +1,6 @@
 __pycache__/
 .venv/
+venv/
 .env
-test_db.py
+watch_next.sqlite3
+*.db
